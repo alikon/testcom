@@ -176,7 +176,7 @@ final class CustomReply extends CMSPlugin implements SubscriberInterface
             ]);
             $mailer->send();
         } catch (MailDisabledException | phpMailerException | \Exception $exception) {
-            Log::add('Failed to send auto-response email: ' . $e->getMessage(), Log::ERROR, 'plg_contact_customreply');
+            Log::add('Failed to send auto-response email: ' . $exception->getMessage(), Log::ERROR, 'plg_contact_customreply');
             return false;
         }
 
