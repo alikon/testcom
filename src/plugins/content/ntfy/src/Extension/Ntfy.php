@@ -92,7 +92,7 @@ final class Ntfy extends CMSPlugin implements SubscriberInterface
         }
 
         $db    = $this->getDatabase();
-        $query = $db->getQuery(true)
+        $query = $db->createQuery()
             ->select($db->quoteName(['id', 'title', 'introtext', 'catid', 'language', 'alias']))
             ->from($db->quoteName('#__content'))
             ->whereIn($db->quoteName('id'), $pks);

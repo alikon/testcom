@@ -208,7 +208,7 @@ return new class () implements ServiceProviderInterface {
                         $db = Factory::getContainer()->get(DatabaseDriver::class);
 
                         // Check if the table already exists
-                        $query = $db->getQuery(true)
+                        $query = $db->createQuery()
                             ->select('COUNT(*)')
                             ->from($db->quoteName('information_schema.tables'))
                             ->where($db->quoteName('table_name') . ' = ' . $db->quote('#__magiclogin_tokens'));
@@ -276,7 +276,7 @@ return new class () implements ServiceProviderInterface {
                         $attachments = '';
                         $params      = '{"tags":["sitename","username","magic_link","expiry_minutes"]}';
 
-                        $query = $db->getQuery(true);
+                        $query = $db->createQuery();
                         $query->clear()
                             ->insert($db->quoteName('#__mail_templates'))
                             ->columns($db->quoteName(['template_id', 'extension', 'language', 'subject', 'body', 'htmlbody', 'attachments', 'params']))
