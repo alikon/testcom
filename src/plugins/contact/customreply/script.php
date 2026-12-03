@@ -216,7 +216,19 @@ return new class () implements ServiceProviderInterface {
                         $attachments = '';
                         $params      = '{"tags":["sitename","username","response_time"]}';
 
-                        $query = $db->getQuery(true);
+                        $query = $db->createQuery()
+                            ->select('COUNT(*)')
+                            ->from($db->quoteName('#__mail_templates'))
+                            ->where($db->quoteName('template_id') . ' = :templateid')
+                            ->where($db->quoteName('language') . ' = :language')
+                            ->bind(':templateid', $templateId)
+                            ->bind(':language', $language);
+
+                        if ((int) $db->setQuery($query)->loadResult() > 0) {
+                            return;
+                        }
+
+                        $query = $db->createQuery();
                         $query->clear()
                             ->insert($db->quoteName('#__mail_templates'))
                             ->columns($db->quoteName(['template_id', 'extension', 'language', 'subject', 'body', 'htmlbody', 'attachments', 'params']))
@@ -249,7 +261,7 @@ return new class () implements ServiceProviderInterface {
                         $db          = Factory::getContainer()->get(DatabaseDriver::class);
                         $templateId  = 'plg_contact_customreply.autoresponder';
                         // Delete the template_id from the #__mail_templates table
-                        $query = $db->getQuery(true);
+                        $query = $db->createQuery();
                         $query->clear()
                             ->delete($db->quoteName('#__mail_templates'))
                             ->where($db->quoteName('template_id') . ' = :templateid')

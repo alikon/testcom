@@ -1,7 +1,6 @@
 name: CI Alikonweb extensions Playground
 
-# Cancel superseded runs on the same branch/PR instead of letting stale
-# pushes keep burning runner minutes alongside newer ones.
+# Cancel superseded runs on the same branch/PR.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -12,75 +11,52 @@ on:
   pull_request:
     branches: [main]
 
-env:
-  DB_NAME: test_joomla
-  DB_USER: joomla_ut
-  DB_PASS: joomla_ut
+permissions:
+  contents: read
 
 jobs:
 # -------------------------------------------------
-# PHPCS (non-blocking, fully parallel with the build)
-# NOTE: previously composer -> phpcs -> npm -> prepare_tests ran serially,
-# but nothing downstream actually consumed composer's or phpcs's output.
-# phpcs now runs standalone and in parallel with prepare_tests.
+# PHPCS (non-blocking, parallel with the build)
 # -------------------------------------------------
   phpcs:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     container:
       image: joomlaprojects/docker-images:php8.5
     timeout-minutes: 10
+    env:
+      PHP_CS_FIXER_IGNORE_ENV: true
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-dependencies
-      - name: Run PHP CS Fixer and PHPCS
+
+      - name: Check code style
         continue-on-error: true
-        env:
-          PHP_CS_FIXER_IGNORE_ENV: true
         run: |
-          # 1. Check for styling issues without changing files (Logs errors to the console)
           ./vendor/bin/php-cs-fixer fix -vvv --dry-run --diff || true
           ./vendor/bin/phpcs --extensions=php -p --standard=ruleset.xml src/ || true
 
-          # 2. Halt script immediately if any of the following modification/git steps fail
-          set -e
-
-          # 3. Apply actual fixes to the codebase
-          ./vendor/bin/php-cs-fixer fix -vvv --diff
-
-          # 4. Configure Git and safely push changes back to the repository
+      # Fix only where the result can actually be pushed.
+      - name: Apply and push code style fixes
+        if: github.event_name == 'push' && github.repository != 'alikon/testcom'
+        continue-on-error: true
+        run: |
+          ./vendor/bin/php-cs-fixer fix --diff
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REPOSITORY" != "alikon/testcom" ]; then
-            git config user.name  "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add --all
-
-            if ! git diff --staged --quiet; then
-              git commit -m "Fix code style issues [skip ci]"
-              git push origin "HEAD:${{ github.head_ref || github.ref_name }}"
-            else
-              echo "No code style changes detected. Skipping commit."
-            fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add --all
+          if git diff --staged --quiet; then
+            echo "No code style changes detected. Skipping commit."
+          else
+            git commit -m "Fix code style issues [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
 
 # -------------------------------------------------
-# PREPARE TESTS (Joomla versions)
-# Runs in parallel with phpcs now (no shared dependency).
-#
-# NOTE: this uses actions/cache (not upload/download-artifact) for the
-# build handoff, on purpose. upload/download-artifact routes through
-# Azure Blob Storage, which becomes unreliable ("Artifact download failed
-# after 5 retries") once multiple jobs pull the same large artifact
-# concurrently — exactly what happens here with 6 system-tests jobs +
-# 2 phpstan jobs all fetching the same build in a short window.
-# actions/cache uses a different, more stable backend for this.
-#
-# The trade-off: keying on github.run_id means these cache entries are
-# never reused across runs and just occupy space in the repo's 10GB
-# cache budget until GitHub's LRU eviction or the 7-day unused-entry
-# cutoff clears them. That's an acceptable cost for reliability here —
-# just don't be surprised if you see cache eviction warnings on other,
-# genuinely-reusable caches (composer/npm/cypress) if the budget gets tight.
+# PREPARE TESTS (one build per Joomla version)
+# Handoff via actions/cache keyed on run_id (more reliable than artifacts).
 # -------------------------------------------------
   prepare_tests:
     runs-on: ubuntu-latest
@@ -97,35 +73,32 @@ jobs:
         with:
           npm-cache: 'true'
 
-      - uses: ./.github/actions/setup-cypress
-
       - name: Install jq
-        run: |
-          if ! command -v jq &> /dev/null; then
-            apt-get update && apt-get install -y jq
-          fi
+        run: command -v jq > /dev/null || { apt-get update && apt-get install -y jq; }
 
-      - name: Determine Nightly URL for Joomla ${{ matrix.joomla-version }}
+      - name: Determine download URL for Joomla ${{ matrix.joomla-version }}
         id: joomla-info
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ matrix.joomla-version }}
         run: |
-          # Anchored pattern: avoids "5.4" matching "5.40" / "15.4" / etc.
-          URL=$(curl -s "https://api.github.com/repos/joomla/joomla-cms/releases" | \
-                jq -r '.[] | .assets[] | .browser_download_url' | \
-                grep -E "Joomla_${{ matrix.joomla-version }}\.[0-9]+-.*Full_Package\.zip" | \
-                head -1)
+          # Authenticated request: avoids the 60 req/h anonymous rate limit.
+          # Save to a file: "echo" in sh would expand the \r\n escapes inside the JSON.
+          curl -fsS --retry 3 -o /tmp/releases.json \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/joomla/joomla-cms/releases?per_page=100"
+          PATTERN="Joomla_$(printf '%s' "$VERSION" | sed 's/\./\\./g')\.[0-9]+-.*Full_Package\.zip"
+          URL=$(jq -r '.[].assets[].browser_download_url' /tmp/releases.json | grep -E "$PATTERN" | head -1)
 
           if [ -z "$URL" ]; then
-            echo "::error::Could not find URL for version ${{ matrix.joomla-version }} in joomla/joomla-cms releases."
+            echo "::error::Could not find URL for version $VERSION in joomla/joomla-cms releases."
             exit 1
           fi
-          echo "📦 Joomla ${{ matrix.joomla-version }} URL: $URL"
-          echo "url=$URL" >> $GITHUB_OUTPUT
-          echo "url_hash=$(echo -n "$URL" | md5sum | cut -d' ' -f1)" >> $GITHUB_OUTPUT
+          echo "📦 Joomla $VERSION URL: $URL"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "url_hash=$(printf '%s' "$URL" | md5sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      # This cache IS a good fit for actions/cache: keyed on the actual
-      # download URL hash, so it's genuinely reused across runs/PRs as
-      # long as the nightly build hasn't changed.
-      - name: Cache Joomla Zip (download cache)
+      - name: Cache Joomla zip
         id: cache-joomla
         uses: actions/cache@v5
         with:
@@ -134,16 +107,13 @@ jobs:
 
       - name: Download Joomla ${{ matrix.joomla-version }}
         if: steps.cache-joomla.outputs.cache-hit != 'true'
-        run: |
-          echo "⬇️ Downloading from: ${{ steps.joomla-info.outputs.url }}"
-          curl -LfsS "${{ steps.joomla-info.outputs.url }}" -o joomla.zip
+        run: curl -LfsS --retry 3 "${{ steps.joomla-info.outputs.url }}" -o joomla.zip
 
-      - name: Build and Verify
+      - name: Build and verify
         run: |
-          echo "📦 Downloaded Joomla ${{ matrix.joomla-version }} from: ${{ steps.joomla-info.outputs.url }}"
           vendor/bin/robo build
-          if ! unzip -t joomla.zip > /dev/null 2>&1; then
-            echo "ERROR: joomla.zip is invalid or not found."
+          if ! unzip -tq joomla.zip > /dev/null 2>&1; then
+            echo "::error::joomla.zip is invalid or not found."
             exit 1
           fi
 
@@ -156,10 +126,7 @@ jobs:
           key: build-artifacts-${{ github.run_id }}-j${{ matrix.joomla-version }}
 
 # -------------------------------------------------
-# PHPSTAN
-# Non-blocking, parallel with system-tests (both only need prepare_tests).
-# Previously system-tests waited on phpstan for no reason: phpstan is
-# continue-on-error and produces nothing system-tests consumes.
+# PHPSTAN (non-blocking)
 # -------------------------------------------------
   phpstan:
     runs-on: ubuntu-latest
@@ -176,6 +143,7 @@ jobs:
         with:
           php-version: '8.3'
           tools: composer
+          coverage: none
 
       - name: Restore build from cache
         uses: actions/cache/restore@v5
@@ -185,6 +153,13 @@ jobs:
             joomla.zip
           key: build-artifacts-${{ github.run_id }}-j${{ matrix.joomla-version }}
           fail-on-cache-miss: true
+
+      - name: Cache Composer downloads
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/composer
+          key: composer-phpstan-${{ hashFiles('composer.lock', 'composer.json') }}
+          restore-keys: composer-phpstan-
 
       - name: Install Composer dependencies
         run: composer install --no-interaction --prefer-dist --no-progress
@@ -196,21 +171,8 @@ jobs:
           ./vendor/bin/phpstan analyse src --level=5 --no-progress --no-interaction
 
 # -------------------------------------------------
-# SYSTEM TESTS
-# Only needs prepare_tests (see phpstan note above).
-#
-# Matrix sparsified from a full 2x4x3 cross-product (24 cells, minus 2
-# excludes = 22 jobs) to a pairwise/sparse list: every PHP version and
-# every DB is still covered at least once, but not every combination.
-# This is the single biggest cost lever in the whole workflow — a full
-# cross-product is rarely necessary once you've established that DB
-# drivers and PHP versions don't meaningfully interact with each other.
-#
-# TRADE-OFF: this reduces real coverage. If DB x PHP interaction bugs are
-# a genuine concern for this codebase, keep (or restore) the full matrix,
-# possibly gated to a nightly/scheduled run or a `full-matrix` label
-# instead of running on every push/PR. Adjust the exact pairing below to
-# match what you actually want covered.
+# SYSTEM TESTS (sparse matrix: every PHP version and DB covered)
+# Only the service of the selected DB is started (empty image = skipped).
 # -------------------------------------------------
   system-tests:
     runs-on: ubuntu-latest
@@ -220,96 +182,58 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - joomla-version: '5.4'
-            php-version: '8.2'
-            db: mysql
-            db-type: mysqli
-            db-host: mysql
-            image: mysql:8.0
-            db-prefix: mysql_
-            alter-user-cmd: |
-              apt-get update && apt-get install -y default-mysql-client
-              mysql -h mysql -u root -proot --skip-ssl -e "ALTER USER 'joomla_ut'@'%' IDENTIFIED WITH mysql_native_password BY 'joomla_ut'; FLUSH PRIVILEGES;"
-          - joomla-version: '5.4'
-            php-version: '8.3'
-            db: mariadb
-            db-type: mysqli
-            db-host: mariadb
-            image: mariadb:10.4
-            db-prefix: mariadb_
-            alter-user-cmd: "apt-get update && apt-get install -y mariadb-client"
-          - joomla-version: '5.4'
-            php-version: '8.4'
-            db: pgsql
-            db-type: pgsql
-            db-host: postgres
-            image: postgres:12-alpine
-            db-prefix: pgsql_
-            alter-user-cmd: "apt-get update && apt-get install -y postgresql-client"
-          - joomla-version: '6.2'
-            php-version: '8.3'
-            db: mariadb
-            db-type: mysqli
-            db-host: mariadb
-            image: mariadb:10.6
-            db-prefix: mariadb_
-            alter-user-cmd: "apt-get update && apt-get install -y mariadb-client"
-          - joomla-version: '6.2'
-            php-version: '8.4'
-            db: pgsql
-            db-type: pgsql
-            db-host: postgres
-            image: postgres:12-alpine
-            db-prefix: pgsql_
-            alter-user-cmd: "apt-get update && apt-get install -y postgresql-client"
-          - joomla-version: '6.2'
-            php-version: '8.5'
-            db: mysql
-            db-type: mysqli
-            db-host: mysql
-            image: mysql:8.0
-            db-prefix: mysql_
-            alter-user-cmd: |
-              apt-get update && apt-get install -y default-mysql-client
-              mysql -h mysql -u root -proot --skip-ssl -e "ALTER USER 'joomla_ut'@'%' IDENTIFIED WITH mysql_native_password BY 'joomla_ut'; FLUSH PRIVILEGES;"
-          - joomla-version: '6.3'
-            php-version: '8.5'
-            db: pgsql
-            db-type: pgsql
-            db-host: postgres
-            image: postgres:12-alpine
-            db-prefix: pgsql_
-            alter-user-cmd: "apt-get update && apt-get install -y postgresql-client"
+          - { joomla-version: '5.4', php-version: '8.2', db: mysql,   image: 'mysql:8.0' }
+          - { joomla-version: '5.4', php-version: '8.3', db: mariadb, image: 'mariadb:10.4' }
+          - { joomla-version: '5.4', php-version: '8.4', db: pgsql,   image: 'postgres:12-alpine' }
+          - { joomla-version: '6.2', php-version: '8.3', db: mariadb, image: 'mariadb:10.6' }
+          - { joomla-version: '6.2', php-version: '8.4', db: pgsql,   image: 'postgres:12-alpine' }
+          - { joomla-version: '6.2', php-version: '8.5', db: mysql,   image: 'mysql:8.0' }
+          - { joomla-version: '6.3', php-version: '8.5', db: pgsql,   image: 'postgres:12-alpine' }
 
     container:
       image: joomlaprojects/docker-images:cypress${{ matrix.php-version }}
 
+    env:
+      DB_TYPE: ${{ matrix.db == 'pgsql' && 'pgsql' || 'mysqli' }}
+      DB_HOST: ${{ matrix.db == 'pgsql' && 'postgres' || matrix.db }}
+      DB_NAME: test_joomla
+      DB_USER: ${{ matrix.db == 'pgsql' && 'root' || 'joomla_ut' }}
+      DB_PASS: ${{ matrix.db == 'pgsql' && 'root' || 'joomla_ut' }}
+      DB_PREFIX: ${{ matrix.db }}_
+      SITE_PATH: /tests/www/${{ matrix.db }}
+
     services:
       mysql:
-        image: ${{ matrix.db == 'mysql' && matrix.image || 'mysql:8.0' }}
+        image: ${{ matrix.db == 'mysql' && matrix.image || '' }}
         env:
-          MYSQL_ROOT_PASSWORD: ${{ matrix.db == 'mysql' && 'root' || 'unused' }}
-          MYSQL_USER: ${{ matrix.db == 'mysql' && 'joomla_ut' || 'unused' }}
-          MYSQL_PASSWORD: ${{ matrix.db == 'mysql' && 'joomla_ut' || 'unused' }}
-          MYSQL_DATABASE: ${{ matrix.db == 'mysql' && 'test_joomla' || 'unused' }}
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_USER: joomla_ut
+          MYSQL_PASSWORD: joomla_ut
+          MYSQL_DATABASE: test_joomla
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=30
       mariadb:
-        image: ${{ matrix.db == 'mariadb' && matrix.image || 'mariadb:10.4' }}
+        image: ${{ matrix.db == 'mariadb' && matrix.image || '' }}
         env:
-          MARIADB_ROOT_PASSWORD: ${{ matrix.db == 'mariadb' && 'root' || 'unused' }}
-          MARIADB_USER: ${{ matrix.db == 'mariadb' && 'joomla_ut' || 'unused' }}
-          MARIADB_PASSWORD: ${{ matrix.db == 'mariadb' && 'joomla_ut' || 'unused' }}
-          MARIADB_DATABASE: ${{ matrix.db == 'mariadb' && 'test_joomla' || 'unused' }}
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_USER: joomla_ut
+          MARIADB_PASSWORD: joomla_ut
+          MARIADB_DATABASE: test_joomla
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s --health-timeout=5s --health-retries=30
       postgres:
-        image: postgres:12-alpine
+        image: ${{ matrix.db == 'pgsql' && matrix.image || '' }}
         env:
-          POSTGRES_USER: ${{ matrix.db == 'pgsql' && 'root' || 'unused' }}
-          POSTGRES_PASSWORD: ${{ matrix.db == 'pgsql' && 'root' || 'unused' }}
-          POSTGRES_DB: ${{ matrix.db == 'pgsql' && 'test_joomla' || 'unused' }}
+          POSTGRES_USER: root
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: test_joomla
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U root -d test_joomla"
+          --health-interval=5s --health-timeout=5s --health-retries=30
       mailpit:
         image: axllent/mailpit:latest
-        ports:
-          - 1025:1025
-          - 8025:8025
 
     steps:
       - uses: actions/checkout@v6
@@ -330,19 +254,26 @@ jobs:
         with:
           npm-cache: 'true'
 
-      - name: Extract Joomla
-        run: unzip -q joomla.zip -d joomla
-
       - uses: ./.github/actions/setup-cypress
 
-      - name: Setup and run ${{ matrix.db }}
+      - name: Prepare ${{ matrix.db }} client
         run: |
-          ${{ matrix.alter-user-cmd }}
-          DB_USER=${{ matrix.db == 'pgsql' && 'root' || 'joomla_ut' }}
-          DB_PASS=${{ matrix.db == 'pgsql' && 'root' || 'joomla_ut' }}
-          cp -r joomla /tests/www/${{ matrix.db }}
-          cp dist/pkg-alikonweb-current.zip /tests/www/${{ matrix.db }}/
-          cd /tests/www/${{ matrix.db }}/
+          apt-get update
+          case "${{ matrix.db }}" in
+            pgsql)   apt-get install -y postgresql-client ;;
+            mariadb) apt-get install -y mariadb-client ;;
+            mysql)
+              apt-get install -y default-mysql-client
+              mysql -h mysql -u root -proot --skip-ssl -e "ALTER USER 'joomla_ut'@'%' IDENTIFIED WITH mysql_native_password BY 'joomla_ut'; FLUSH PRIVILEGES;"
+              ;;
+          esac
+
+      - name: Install Joomla and extension
+        run: |
+          mkdir -p "$SITE_PATH"
+          unzip -q joomla.zip -d "$SITE_PATH"
+          cp dist/pkg-alikonweb-current.zip "$SITE_PATH/"
+          cd "$SITE_PATH"
           apache2ctl -D FOREGROUND &
           php installation/joomla.php install \
             --verbose \
@@ -351,61 +282,74 @@ jobs:
             --admin-username=ci-admin \
             --admin-user="jane doe" \
             --admin-password=joomla-17082005 \
-            --db-type=${{ matrix.db-type }} \
-            --db-host=${{ matrix.db-host }} \
-            --db-name=test_joomla \
-            --db-pass=$DB_PASS \
-            --db-user=$DB_USER \
+            --db-type="$DB_TYPE" \
+            --db-host="$DB_HOST" \
+            --db-name="$DB_NAME" \
+            --db-user="$DB_USER" \
+            --db-pass="$DB_PASS" \
             --db-encryption=0 \
-            --db-prefix=${{ matrix.db-prefix }}
-          # CONFIGURAZIONE EMAIL PER MAILPIT
+            --db-prefix="$DB_PREFIX"
+          # Mail configuration for Mailpit
           php cli/joomla.php config:set mailer=smtp
           php cli/joomla.php config:set smtphost=mailpit
           php cli/joomla.php config:set smtpport=1025
           php cli/joomla.php config:set smtpauth=0
-          php cli/joomla.php extension:install --path=/tests/www/${{ matrix.db }}/pkg-alikonweb-current.zip
+          php cli/joomla.php extension:install --path="$SITE_PATH/pkg-alikonweb-current.zip"
           mkdir -p tmp/api_rate_limit tmp/plg_system_ratelimit
-          chown -R www-data:www-data /tests/www/${{ matrix.db }}/
-          chmod -R 777 /tests/www/${{ matrix.db }}/
+          chown -R www-data:www-data "$SITE_PATH"
+          chmod -R 777 "$SITE_PATH"
+
           echo "=== Test Environment ==="
           php cli/joomla.php --version | head -1
           php -v | head -1
-          [ "${{ matrix.db }}" = "pgsql" ] && \
-            psql -h ${{ matrix.db-host }} -U $DB_USER -d test_joomla -t -c 'SELECT version();' | head -1 | xargs || \
-            mysql -h ${{ matrix.db-host }} -u $DB_USER -p$DB_PASS --skip-ssl -e 'SELECT VERSION();' -s -N
-          echo "========================"
+          if [ "$DB_TYPE" = "pgsql" ]; then
+            PGPASSWORD="$DB_PASS" psql -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" -t -A -c 'SELECT version();'
+          else
+            mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" --skip-ssl -s -N -e 'SELECT VERSION();'
+          fi
 
       - name: Run normal Cypress tests
         run: |
-          DB_USER=${{ matrix.db == 'pgsql' && 'root' || 'joomla_ut' }}
-          DB_PASS=${{ matrix.db == 'pgsql' && 'root' || 'joomla_ut' }}
-          cd $GITHUB_WORKSPACE
-          npx cypress run \
-            --browser=chrome \
-            --e2e \
-            --config video=false,baseUrl=http://localhost/${{ matrix.db }},excludeSpecPattern="**/Update_*.cy.js" \
-            --expose mailpitUrl=http://mailpit:8025,cmsPath=/tests/www/${{ matrix.db }},db_type=${{ matrix.db-type }},db_host=${{ matrix.db-host }},db_name=test_joomla,db_user=$DB_USER,db_password=$DB_PASS,db_prefix=${{ matrix.db-prefix }},email=admin@example.org,logFile=/var/log/apache2/error.log \
+          CY_EXPOSE="mailpitUrl=http://mailpit:8025,cmsPath=$SITE_PATH,db_type=$DB_TYPE,db_host=$DB_HOST,db_name=$DB_NAME,db_user=$DB_USER,db_password=$DB_PASS,db_prefix=$DB_PREFIX,email=admin@example.org,logFile=/var/log/apache2/error.log"
+          echo "CY_EXPOSE=$CY_EXPOSE" >> "$GITHUB_ENV"
+          npx cypress run --browser=chrome --e2e \
+            --config "video=false,baseUrl=http://localhost/${{ matrix.db }},excludeSpecPattern=**/Update_*.cy.js" \
+            --expose "$CY_EXPOSE"
 
       - name: Run extension upgrade tests
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: | 
-          DB_USER=${{ matrix.db == 'pgsql' && 'root' || 'joomla_ut' }}
-          DB_PASS=${{ matrix.db == 'pgsql' && 'root' || 'joomla_ut' }}
-          cd $GITHUB_WORKSPACE
-          # Matches any Update_*.cy.js file under any specPattern directory.
-          npx cypress run \
-            --browser=chrome \
-            --e2e \
+        run: |
+          npx cypress run --browser=chrome --e2e \
             --spec "tests/cypress/integration/plugins/Update_AlikonwebPackage.cy.js" \
-            --config video=false \
-            --expose mailpitUrl=http://mailpit:8025,cmsPath=/tests/www/${{ matrix.db }},db_type=${{ matrix.db-type }},db_host=${{ matrix.db-host }},db_name=test_joomla,db_user=$DB_USER,db_password=$DB_PASS,db_prefix=${{ matrix.db-prefix }},email=admin@example.org,logFile=/var/log/apache2/error.log \
-            --config baseUrl=http://localhost/${{ matrix.db }}
+            --config "video=false,baseUrl=http://localhost/${{ matrix.db }}" \
+            --expose "$CY_EXPOSE"
 
-      - name: Upload Screenshots on Failure
+      - name: Upload screenshots on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: screenshots-j${{ matrix.joomla-version }}-${{ matrix.db }}-php${{ matrix.php-version }}
           path: tests/cypress/output/screenshots
+          if-no-files-found: ignore
           retention-days: 7
+
+# -------------------------------------------------
+# CLEANUP: free the per-run caches, only after a fully successful run
+# (on failure they are kept so "Re-run failed jobs" still works).
+# -------------------------------------------------
+  cleanup:
+    runs-on: ubuntu-latest
+    needs: [phpstan, system-tests]
+    permissions:
+      actions: write
+    timeout-minutes: 5
+    steps:
+      - name: Delete build caches of this run
+        continue-on-error: true  # read-only token on PRs from forks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for v in 5.4 6.2 6.3; do
+            gh cache delete "build-artifacts-${{ github.run_id }}-j$v" --repo "$GITHUB_REPOSITORY" || true
+          done
