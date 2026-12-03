@@ -2,31 +2,43 @@ name: 'Setup Dependencies'
 description: 'Install Composer and NPM dependencies with caching'
 inputs:
   composer-cache-key:
-    description: 'Composer cache key'
+    description: 'Composer cache key prefix'
     required: false
     default: 'composer'
   npm-cache:
-    description: 'Enable NPM caching'
+    description: 'Setup Node.js and install NPM dependencies (with caching)'
     required: false
     default: 'false'
 runs:
   using: 'composite'
   steps:
+    # Make sure Composer really uses the directory we cache.
+    - name: Set Composer cache directory
+      shell: bash
+      run: echo "COMPOSER_CACHE_DIR=/tmp/composer-cache" >> "$GITHUB_ENV"
+
     - name: Cache Composer dependencies
       uses: actions/cache@v5
       with:
         path: /tmp/composer-cache
-        key: ${{ inputs.composer-cache-key }}-cache-v1
+        key: ${{ inputs.composer-cache-key }}-${{ hashFiles('composer.json', 'composer.lock') }}
+        restore-keys: ${{ inputs.composer-cache-key }}-
+
     - name: Install Composer dependencies
       shell: bash
-      run: composer install --no-progress --ignore-platform-reqs
+      run: composer install --no-interaction --prefer-dist --no-progress --ignore-platform-reqs
+
     - name: Setup Node.js
       if: inputs.npm-cache == 'true'
       uses: actions/setup-node@v6
       with:
         node-version: '24'
         cache: 'npm'
+
     - name: Install NPM dependencies
       if: inputs.npm-cache == 'true'
       shell: bash
-      run: npm ci --unsafe-perm
+      env:
+        # The binary is installed by setup-cypress, after its cache is restored.
+        CYPRESS_INSTALL_BINARY: '0'
+      run: npm ci
