@@ -168,7 +168,7 @@ final class Githubissues extends CMSPlugin implements SubscriberInterface, Datab
 
         $date = Factory::getDate()->toSql();
 
-        $query = $this->db->getQuery(true);
+        $query = $this->db->createQuery();
         $query->insert($this->db->quoteName('#__github_issues'))
             ->columns(
                 [

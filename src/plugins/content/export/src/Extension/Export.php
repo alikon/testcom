@@ -260,7 +260,7 @@ final class Export extends CMSPlugin implements SubscriberInterface
         }
 
         $db    = Factory::getDbo();
-        $query = $db->getQuery(true);
+        $query = $db->createQuery();
 
         $query->select($db->quoteName(['id', 'title', 'alias', 'introtext', 'fulltext', 'language', 'metakey', 'metadesc', 'images']))
             ->from($db->quoteName('#__content'))
@@ -389,7 +389,7 @@ final class Export extends CMSPlugin implements SubscriberInterface
         }
 
         $db    = Factory::getDbo();
-        $query = $db->getQuery(true)
+        $query = $db->createQuery()
             ->select($db->quoteName(['id', 'title', 'alias', 'introtext', 'fulltext', 'language', 'metakey', 'metadesc', 'images']))
             ->from($db->quoteName('#__content'))
             ->whereIn($db->quoteName('id'), $ids)

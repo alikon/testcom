@@ -139,7 +139,7 @@ final class MagicLogin extends CMSPlugin implements SubscriberInterface
         }
 
         // Check if user exists and is active
-        $query = $db->getQuery(true)
+        $query = $db->createQuery()
             ->select($db->quoteName(['id', 'username', 'name']))
             ->from($db->quoteName('#__users'))
             ->where($db->quoteName('email') . ' = :email')
@@ -161,7 +161,7 @@ final class MagicLogin extends CMSPlugin implements SubscriberInterface
         $userAgent   = $this->app->input->server->get('HTTP_USER_AGENT');
         $created     = date('Y-m-d H:i:s');
         $expires     = date('Y-m-d H:i:s', $expiry);
-        $query       = $db->getQuery(true)
+        $query       = $db->createQuery()
             ->insert($db->quoteName('#__magiclogin_tokens'))
             ->columns($db->quoteName(['user_id', 'token', 'expires', 'ip_address', 'user_agent', 'created']))
             ->values(':user_id, :token, :expires, :ip_address, :user_agent, :created')
@@ -218,13 +218,13 @@ final class MagicLogin extends CMSPlugin implements SubscriberInterface
         $currentUserAgent = $this->app->input->server->get('HTTP_USER_AGENT');
 
         // Clean expired tokens
-        $query = $db->getQuery(true)
+        $query = $db->createQuery()
             ->delete($db->quoteName('#__magiclogin_tokens'))
             ->where($db->quoteName('expires') . ' < ' . $db->quote(date('Y-m-d H:i:s')));
         $db->setQuery($query)->execute();
 
         // Get tokens for IP and user agent validation, then verify hash
-        $query = $db->getQuery(true)
+        $query = $db->createQuery()
             ->select($db->quoteName(['user_id', 'token']))
             ->from($db->quoteName('#__magiclogin_tokens'))
             ->where($db->quoteName('ip_address') . ' = :ip')
@@ -281,7 +281,7 @@ final class MagicLogin extends CMSPlugin implements SubscriberInterface
             }
 
             // Delete used token by user_id and security context
-            $query = $db->getQuery(true)
+            $query = $db->createQuery()
                 ->delete($db->quoteName('#__magiclogin_tokens'))
                 ->where($db->quoteName('user_id') . ' = :user_id')
                 ->where($db->quoteName('ip_address') . ' = :ip')
@@ -332,7 +332,7 @@ final class MagicLogin extends CMSPlugin implements SubscriberInterface
         $db = $this->getDatabase();
 
         // Get user ID first
-        $query = $db->getQuery(true)
+        $query = $db->createQuery()
             ->select($db->quoteName('id'))
             ->from($db->quoteName('#__users'))
             ->where($db->quoteName('email') . ' = :email')
@@ -349,7 +349,7 @@ final class MagicLogin extends CMSPlugin implements SubscriberInterface
 
         // Clean old tokens first
         $timeLimit = date('Y-m-d H:i:s', strtotime("-{$windowMinutes} minutes"));
-        $query     = $db->getQuery(true)
+        $query     = $db->createQuery()
             ->delete($db->quoteName('#__magiclogin_tokens'))
             ->where($db->quoteName('user_id') . ' = :user_id')
             ->where($db->quoteName('created') . ' <= :time_limit')
@@ -358,7 +358,7 @@ final class MagicLogin extends CMSPlugin implements SubscriberInterface
         $db->setQuery($query)->execute();
 
         // Count remaining tokens
-        $query = $db->getQuery(true)
+        $query = $db->createQuery()
             ->select('COUNT(*)')
             ->from($db->quoteName('#__magiclogin_tokens'))
             ->where($db->quoteName('user_id') . ' = :user_id')

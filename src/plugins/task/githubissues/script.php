@@ -209,7 +209,7 @@ return new class () implements ServiceProviderInterface {
                         $db = Factory::getContainer()->get(DatabaseDriver::class);
 
                         // Check if the table already exists
-                        $query = $db->getQuery(true)
+                        $query = $db->createQuery()
                             ->select('COUNT(*)')
                             ->from($db->quoteName('information_schema.tables'))
                             ->where($db->quoteName('table_name') . ' = ' . $db->quote('#__github_issues'));

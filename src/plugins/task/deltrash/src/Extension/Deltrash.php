@@ -514,7 +514,7 @@ final class Deltrash extends CMSPlugin implements SubscriberInterface, DatabaseA
     {
         $db = $this->getDatabase();
 
-        $query = $db->getQuery(true)
+        $query = $db->createQuery()
             ->select('DISTINCT ' . $db->quoteName('u.id'))
             ->from($db->quoteName('#__users', 'u'))
             ->join(
@@ -660,7 +660,7 @@ final class Deltrash extends CMSPlugin implements SubscriberInterface, DatabaseA
         $db    = $this->getDatabase();
         $extension = 'com_content.article';
 
-        $query = $db->getQuery(true)
+        $query = $db->createQuery()
             ->select($db->quoteName('type_id'))
             ->from($db->quoteName('#__content_types'))
             ->where($db->quoteName('type_alias') . ' = :alias')
@@ -671,7 +671,7 @@ final class Deltrash extends CMSPlugin implements SubscriberInterface, DatabaseA
         $db->transactionStart();
 
         try {
-            $query = $db->getQuery(true)
+            $query = $db->createQuery()
                 ->delete($db->quoteName('#__contentitem_tag_map'))
                 ->whereIn(
                     $db->quoteName('content_item_id'),
@@ -683,13 +683,13 @@ final class Deltrash extends CMSPlugin implements SubscriberInterface, DatabaseA
 
             $db->setQuery($query)->execute();
 
-            $query = $db->getQuery(true)
+            $query = $db->createQuery()
                 ->delete($db->quoteName('#__content_frontpage'))
                 ->whereIn($db->quoteName('content_id'), $ids, ParameterType::INTEGER);
 
             $db->setQuery($query)->execute();
 
-            $query = $db->getQuery(true)
+            $query = $db->createQuery()
                 ->delete($db->quoteName('#__workflow_associations'))
                 ->whereIn($db->quoteName('item_id'), $ids, ParameterType::INTEGER)
                 ->where($db->quoteName('extension') . ' = :extension')
@@ -697,7 +697,7 @@ final class Deltrash extends CMSPlugin implements SubscriberInterface, DatabaseA
 
             $db->setQuery($query)->execute();
 
-            $query = $db->getQuery(true)
+            $query = $db->createQuery()
                 ->delete($db->quoteName('#__ucm_content'))
                 ->whereIn(
                     $db->quoteName('core_content_item_id'),
@@ -711,14 +711,14 @@ final class Deltrash extends CMSPlugin implements SubscriberInterface, DatabaseA
 
             $itemIds = array_map(fn(int $id) => 'com_content.article.' . $id, $ids);
 
-            $query = $db->getQuery(true)
+            $query = $db->createQuery()
                 ->delete($db->quoteName('#__history'))                
                 ->whereIn($db->quoteName('item_id'), $itemIds);
 
             $db->setQuery($query)->execute();
 
             if ($articleTypeId > 0) {
-                $query = $db->getQuery(true)
+                $query = $db->createQuery()
                     ->delete($db->quoteName('#__ucm_base'))
                     ->whereIn(
                         $db->quoteName('ucm_item_id'),

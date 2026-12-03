@@ -236,7 +236,7 @@ class PlgTaskdeltrash extends CMSPlugin implements SubscriberInterface
     {
         // Get all usergroups with Super User access
         $db    = $this->db;
-        $query = $db->getQuery(true)
+        $query = $db->createQuery()
              ->select([$db->qn('id')])
             ->from($db->qn('#__usergroups'));
         $groups = $db->setQuery($query)->loadColumn();

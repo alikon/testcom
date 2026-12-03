@@ -225,7 +225,7 @@ class SafemodeHelper
         $coreIdsList = !empty($coreIds) ? implode(',', array_map('intval', $coreIds)) : '0';
         $excludeList = "'" . implode("','", $this->excludedPlugins) . "'";
 
-        $query = $this->db->getQuery(true)
+        $query = $this->db->createQuery()
             ->select('extension_id, folder, element, name')
             ->from('#__extensions')
             ->where('type = ' . $this->db->quote('plugin'))
@@ -255,7 +255,7 @@ class SafemodeHelper
         $idsList     = implode(',', array_map('intval', $disabledIds));
         $excludeList = "'" . implode("','", $this->excludedPlugins) . "'";
 
-        $query = $this->db->getQuery(true)
+        $query = $this->db->createQuery()
             ->select('extension_id, folder, element, name')
             ->from('#__extensions')
             ->where('type = ' . $this->db->quote('plugin'))
@@ -292,7 +292,7 @@ class SafemodeHelper
             $this->writeDisabledIds($ids);
 
             $idsList = implode(',', array_map('intval', $ids));
-            $query   = $this->db->getQuery(true)
+            $query   = $this->db->createQuery()
                 ->update('#__extensions')
                 ->set('enabled = 0')
                 ->where('extension_id IN (' . $idsList . ')');
@@ -332,7 +332,7 @@ class SafemodeHelper
             $restoreIds     = array_column($plugins, 'extension_id');
             $restoreIdsList = implode(',', array_map('intval', $restoreIds));
 
-            $query = $this->db->getQuery(true)
+            $query = $this->db->createQuery()
                 ->update('#__extensions')
                 ->set('enabled = 1')
                 ->where('extension_id IN (' . $restoreIdsList . ')');
@@ -356,7 +356,7 @@ class SafemodeHelper
      */
     public function setAdminFlag(bool $active): bool
     {
-        $query = $this->db->getQuery(true)
+        $query = $this->db->createQuery()
             ->select('extension_id, params')
             ->from('#__extensions')
             ->where('type = ' . $this->db->quote('plugin'))
@@ -374,7 +374,7 @@ class SafemodeHelper
         $params               = json_decode($plugin->params, true) ?: [];
         $params['enabled_ui'] = $active ? 1 : 0;
 
-        $query = $this->db->getQuery(true)
+        $query = $this->db->createQuery()
             ->update('#__extensions')
             ->set('params = ' . $this->db->quote(json_encode($params)))
             ->where('extension_id = ' . (int) $plugin->extension_id);

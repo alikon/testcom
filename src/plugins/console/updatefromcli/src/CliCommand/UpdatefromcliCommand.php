@@ -59,7 +59,7 @@ final class UpdatefromcliCommand extends AbstractCommand
             $db = Factory::getContainer()->get(DatabaseInterface::class);
             // Validate extension exists
             $db    = Factory::getContainer()->get('DatabaseDriver');
-            $query = $db->getQuery(true)
+            $query = $db->createQuery()
                 ->select('COUNT(*)')
                 ->from($db->quoteName('#__extensions'))
                 ->where($db->quoteName('extension_id') . ' = :eid')
