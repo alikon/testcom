@@ -83,11 +83,12 @@ jobs:
           VERSION: ${{ matrix.joomla-version }}
         run: |
           # Authenticated request: avoids the 60 req/h anonymous rate limit.
-          RELEASES=$(curl -fsS --retry 3 \
+          # Save to a file: "echo" in sh would expand the \r\n escapes inside the JSON.
+          curl -fsS --retry 3 -o /tmp/releases.json \
             -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/joomla/joomla-cms/releases?per_page=100")
-          PATTERN="Joomla_$(echo "$VERSION" | sed 's/\./\\./g')\.[0-9]+-.*Full_Package\.zip"
-          URL=$(echo "$RELEASES" | jq -r '.[].assets[].browser_download_url' | grep -E "$PATTERN" | head -1)
+            "https://api.github.com/repos/joomla/joomla-cms/releases?per_page=100"
+          PATTERN="Joomla_$(printf '%s' "$VERSION" | sed 's/\./\\./g')\.[0-9]+-.*Full_Package\.zip"
+          URL=$(jq -r '.[].assets[].browser_download_url' /tmp/releases.json | grep -E "$PATTERN" | head -1)
 
           if [ -z "$URL" ]; then
             echo "::error::Could not find URL for version $VERSION in joomla/joomla-cms releases."
