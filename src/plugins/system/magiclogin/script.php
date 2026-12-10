@@ -13,13 +13,12 @@
 
 \defined('_JEXEC') or die();
 
-use Joomla\CMS\Application\AdministratorApplication;
 use Joomla\CMS\Factory;
 use Joomla\CMS\Installer\InstallerAdapter;
 use Joomla\CMS\Installer\InstallerScriptInterface;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Log\Log;
-use Joomla\Database\DatabaseDriver;
+use Joomla\Database\DatabaseInterface;
 use Joomla\DI\Container;
 use Joomla\DI\ServiceProviderInterface;
 
@@ -42,9 +41,7 @@ return new class () implements ServiceProviderInterface {
     {
         $container->set(
             InstallerScriptInterface::class,
-            new class (
-                $container->get(AdministratorApplication::class)
-            ) implements InstallerScriptInterface {
+            new class () implements InstallerScriptInterface {
                 /**
                  * Minimum Joomla version to check
                  *
@@ -62,32 +59,12 @@ return new class () implements ServiceProviderInterface {
                 protected $minimumPhp = '8.1.0';
 
                 /**
-                 * The application object
-                 *
-                 * @var AdministratorApplication
-                 * @since  1.0.0
-                 */
-                private AdministratorApplication $app;
-
-                /**
                  * True when we have to update the searchable fields
                  *
                  * @var boolean
                  * @since  1.0.0
                  */
                 private $updateSearchable = false;
-
-                /**
-                 * Constructor
-                 *
-                 * @param AdministratorApplication $app The application object
-                 *
-                 * @since  1.0.0
-                 */
-                public function __construct(AdministratorApplication $app)
-                {
-                    $this->app = $app;
-                }
 
                 /**
                  * Function called after the extension is installed.
@@ -205,7 +182,7 @@ return new class () implements ServiceProviderInterface {
                 private function createTable()
                 {
                     try {
-                        $db = Factory::getContainer()->get(DatabaseDriver::class);
+                        $db = Factory::getContainer()->get(DatabaseInterface::class);
 
                         // Check if the table already exists
                         $query = $db->createQuery()
@@ -306,7 +283,7 @@ return new class () implements ServiceProviderInterface {
                 private function dropTable()
                 {
                     try {
-                        $db = Factory::getContainer()->get(DatabaseDriver::class);
+                        $db    = Factory::getContainer()->get(DatabaseInterface::class);
 
                         // Drop the #__magiclogin_tokens table
                         $query = 'DROP TABLE IF EXISTS #__magiclogin_tokens';
