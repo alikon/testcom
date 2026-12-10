@@ -16,12 +16,10 @@ permissions:
 
 jobs:
 # -------------------------------------------------
-# PHPCS (non-blocking, parallel with the build)
+# PHPCS (non-blocking, read-only, parallel with the build)
 # -------------------------------------------------
   phpcs:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     container:
       image: joomlaprojects/docker-images:php8.5
     timeout-minutes: 10
@@ -37,9 +35,26 @@ jobs:
           ./vendor/bin/php-cs-fixer fix -vvv --dry-run --diff || true
           ./vendor/bin/phpcs --extensions=php -p --standard=ruleset.xml src/ || true
 
-      # Fix only where the result can actually be pushed.
+# -------------------------------------------------
+# PHPCS FIX (push only, the only job with write access to contents)
+# Never runs on pull requests, so PR-controlled code
+# never sees a write-scoped token.
+# -------------------------------------------------
+  phpcs-fix:
+    if: github.event_name == 'push' && github.repository != 'alikon/testcom'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    container:
+      image: joomlaprojects/docker-images:php8.5
+    timeout-minutes: 10
+    env:
+      PHP_CS_FIXER_IGNORE_ENV: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-dependencies
+
       - name: Apply and push code style fixes
-        if: github.event_name == 'push' && github.repository != 'alikon/testcom'
         continue-on-error: true
         run: |
           ./vendor/bin/php-cs-fixer fix --diff
@@ -335,12 +350,20 @@ jobs:
           retention-days: 7
 
 # -------------------------------------------------
-# CLEANUP: free the per-run caches, only after a fully successful run
-# (on failure they are kept so "Re-run failed jobs" still works).
+# CLEANUP: free the per-run caches.
+# Runs when the run succeeded (phpstan + system-tests green) or was
+# cancelled (e.g. superseded by a newer push). On failure the caches are
+# kept so "Re-run failed jobs" still works.
+# Deletes only the keys of THIS run (run_id).
 # -------------------------------------------------
   cleanup:
     runs-on: ubuntu-latest
-    needs: [phpstan, system-tests]
+    needs: [prepare_tests, phpstan, system-tests]
+    if: >-
+      always() && (
+        cancelled() ||
+        (needs.phpstan.result == 'success' && needs.system-tests.result == 'success')
+      )
     permissions:
       actions: write
     timeout-minutes: 5
