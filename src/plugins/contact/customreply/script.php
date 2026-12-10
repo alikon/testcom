@@ -13,13 +13,12 @@
 
 \defined('_JEXEC') or die();
 
-use Joomla\CMS\Application\AdministratorApplication;
 use Joomla\CMS\Factory;
 use Joomla\CMS\Installer\InstallerAdapter;
 use Joomla\CMS\Installer\InstallerScriptInterface;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Log\Log;
-use Joomla\Database\DatabaseDriver;
+use Joomla\Database\DatabaseInterface;
 use Joomla\DI\Container;
 use Joomla\DI\ServiceProviderInterface;
 
@@ -42,9 +41,7 @@ return new class () implements ServiceProviderInterface {
     {
         $container->set(
             InstallerScriptInterface::class,
-            new class (
-                $container->get(AdministratorApplication::class)
-            ) implements InstallerScriptInterface {
+            new class () implements InstallerScriptInterface {
                 /**
                  * Minimum Joomla version to check
                  *
@@ -62,32 +59,12 @@ return new class () implements ServiceProviderInterface {
                 protected $minimumPhp = '8.1.0';
 
                 /**
-                 * The application object
-                 *
-                 * @var AdministratorApplication
-                 * @since  1.0.0
-                 */
-                private AdministratorApplication $app;
-
-                /**
                  * True when we have to update the searchable fields
                  *
                  * @var boolean
                  * @since  1.0.0
                  */
                 private $updateSearchable = false;
-
-                /**
-                 * Constructor
-                 *
-                 * @param AdministratorApplication $app The application object
-                 *
-                 * @since  1.0.0
-                 */
-                public function __construct(AdministratorApplication $app)
-                {
-                    $this->app = $app;
-                }
 
                 /**
                  * Function called after the extension is installed.
@@ -205,7 +182,7 @@ return new class () implements ServiceProviderInterface {
                 private function createTable(): void
                 {
                     try {
-                        $db = Factory::getContainer()->get(DatabaseDriver::class);
+                        $db = Factory::getContainer()->get(DatabaseInterface::class);
 
                         $templateId  = 'plg_contact_customreply.autoresponder';
                         $extension   = 'plg_contact_customreply';
@@ -216,7 +193,19 @@ return new class () implements ServiceProviderInterface {
                         $attachments = '';
                         $params      = '{"tags":["sitename","username","response_time"]}';
 
-                        $query = $db->getQuery(true);
+                        $query = $db->createQuery()
+                            ->select('COUNT(*)')
+                            ->from($db->quoteName('#__mail_templates'))
+                            ->where($db->quoteName('template_id') . ' = :templateid')
+                            ->where($db->quoteName('language') . ' = :language')
+                            ->bind(':templateid', $templateId)
+                            ->bind(':language', $language);
+
+                        if ((int) $db->setQuery($query)->loadResult() > 0) {
+                            return;
+                        }
+
+                        $query = $db->createQuery();
                         $query->clear()
                             ->insert($db->quoteName('#__mail_templates'))
                             ->columns($db->quoteName(['template_id', 'extension', 'language', 'subject', 'body', 'htmlbody', 'attachments', 'params']))
@@ -246,10 +235,10 @@ return new class () implements ServiceProviderInterface {
                 private function dropTable(): void
                 {
                     try {
-                        $db          = Factory::getContainer()->get(DatabaseDriver::class);
+                        $db          = Factory::getContainer()->get(DatabaseInterface::class);
                         $templateId  = 'plg_contact_customreply.autoresponder';
                         // Delete the template_id from the #__mail_templates table
-                        $query = $db->getQuery(true);
+                        $query = $db->createQuery();
                         $query->clear()
                             ->delete($db->quoteName('#__mail_templates'))
                             ->where($db->quoteName('template_id') . ' = :templateid')
