@@ -175,8 +175,8 @@ final class CustomReply extends CMSPlugin implements SubscriberInterface
                 'MESSAGE'  => $data['contact_message'],
             ]);
             $mailer->send();
-        } catch (\Exception $e) {
-            Log::add('Failed to send auto-response email: ' . $e->getMessage(), Log::ERROR, 'plg_contact_customreply');
+        } catch (MailDisabledException | phpMailerException | \Exception $exception) {
+            Log::add('Failed to send auto-response email: ' . $exception->getMessage(), Log::ERROR, 'plg_contact_customreply');
             return false;
         }
 
@@ -256,7 +256,7 @@ final class CustomReply extends CMSPlugin implements SubscriberInterface
                 $mailer->addUnsafeTags(['name', 'email', 'body']);
                 $sent = $mailer->send();
             }
-        } catch (MailDisabledException | phpMailerException $exception) {
+        } catch (MailDisabledException | phpMailerException | \Exception $exception) {
             try {
                 Log::add(Text::_($exception->getMessage()), Log::WARNING, 'jerror');
 
