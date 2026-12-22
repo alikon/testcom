@@ -12,12 +12,10 @@ namespace Alikonweb\Plugin\Content\Export\Extension;
 
 use Joomla\CMS\Application\CMSApplication;
 use Joomla\CMS\Helper\ContentHelper;
+use Joomla\CMS\Factory;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Plugin\CMSPlugin;
 use Joomla\CMS\Toolbar\Toolbar;
-use Joomla\Database\DatabaseAwareInterface;
-use Joomla\Database\DatabaseAwareTrait;
-use Joomla\Event\DispatcherInterface;
 use Joomla\Event\Event;
 use Joomla\Event\SubscriberInterface;
 
@@ -31,9 +29,8 @@ use Joomla\Event\SubscriberInterface;
  *
  * @since  1.0.0
  */
-final class Export extends CMSPlugin implements SubscriberInterface, DatabaseAwareInterface
+final class Export extends CMSPlugin implements SubscriberInterface
 {
-    use DatabaseAwareTrait;
     /**
      * @return array
      * @since 1.0.0
@@ -44,7 +41,6 @@ final class Export extends CMSPlugin implements SubscriberInterface, DatabaseAwa
             'onBeforeRender'       => 'onBeforeRender',
             'onAjaxExport'         => 'onAjaxExport',
             'onAjaxExportDownload' => 'onAjaxExportDownload',
-            'onAjaxExportProxy'    => 'onAjaxExportProxy',
         ];
     }
 
@@ -103,6 +99,19 @@ final class Export extends CMSPlugin implements SubscriberInterface, DatabaseAwa
             return;
         }
 
+        $auth = '';
+        $key  = '';
+
+        if ($this->params->get('authorization') === 'Bearer') {
+            $auth = 'Authorization';
+            $key  = 'Bearer ' . $this->params->get('key');
+        }
+
+        if ($this->params->get('authorization') === 'X-Joomla-Token') {
+            $auth = 'X-Joomla-Token';
+            $key  = $this->params->get('key');
+        }
+
         $domain        = $this->params->get('url', 'http://localhost');
         $this->postUrl = $domain . '/api/index.php/v1/content/articles';
         $this->getUrl  = $domain . '/api/index.php/v1/content';
@@ -133,12 +142,13 @@ final class Export extends CMSPlugin implements SubscriberInterface, DatabaseAwa
             $toolbar->appendButton('Link', 'upload', 'Export', '#');
         }
 
-        // Auth credentials are intentionally excluded: they stay server-side
-        // and are injected by the AJAX handlers, never sent to the browser.
+        // Build the options array shared by both views
         $scriptOptions = [
+            'apiKey'         => $key,
             'catid'          => $this->getConfiguredCatId(),
             'get'            => $this->getUrl,
             'post'           => $this->postUrl,
+            'auth'           => $auth,
             'view'           => $view,
             'maxBulk'        => $this->getMaxBulkIds(),
             'downloadFormat' => $this->params->get('download_format', 'none'),
@@ -249,8 +259,8 @@ final class Export extends CMSPlugin implements SubscriberInterface, DatabaseAwa
             throw new \Exception(Text::sprintf('PLG_CONTENT_EXPORT_BULK_TOO_MANY_IDS', $this->getMaxBulkIds()), 400);
         }
 
-        $db    = $this->getDatabase();
-        $query = $db->createQuery();
+        $db    = Factory::getDbo();
+        $query = $db->getQuery(true);
 
         $query->select($db->quoteName(['id', 'title', 'alias', 'introtext', 'fulltext', 'language', 'metakey', 'metadesc', 'images']))
             ->from($db->quoteName('#__content'))
@@ -341,125 +351,6 @@ final class Export extends CMSPlugin implements SubscriberInterface, DatabaseAwa
     }
 
     /**
-     * Returns HTTP headers for authenticating against the remote API.
-     * Never exposed to the browser.
-     *
-     * @return  array<string, string>
-     *
-     * @since   1.0.0
-     */
-    private function getRemoteAuthHeaders(): array
-    {
-        $type = $this->params->get('authorization', '');
-        $key  = (string) $this->params->get('key', '');
-
-        if ($type === 'Bearer' && $key !== '') {
-            return ['Authorization' => 'Bearer ' . $key];
-        }
-
-        if ($type === 'X-Joomla-Token' && $key !== '') {
-            return ['X-Joomla-Token' => $key];
-        }
-
-        return [];
-    }
-
-    /**
-     * Server-side proxy for remote API calls so the auth key never reaches the browser.
-     * Accepts: action (checkCategory|checkArticle|postArticle|patchArticle), plus action-specific params.
-     *
-     * @return  array
-     *
-     * @throws  \Exception
-     *
-     * @since   1.0.0
-     */
-    public function onAjaxExportProxy(Event $event): array
-    {
-        if (!$this->app->checkToken('POST')) {
-            throw new \Exception(Text::_('JINVALID_TOKEN'), 403);
-        }
-
-        $user = $this->app->getIdentity();
-
-        if ($user === null || $user->guest || (!$user->authorise('core.edit', 'com_content') && !$user->authorise('core.edit.own', 'com_content'))) {
-            throw new \Exception(Text::_('JERROR_ALERTNOAUTHOR'), 403);
-        }
-
-        $action  = $this->app->input->post->getCmd('action');
-        $domain  = rtrim((string) $this->params->get('url', 'http://localhost'), '/');
-        $baseGet = $domain . '/api/index.php/v1/content';
-        $basePost = $domain . '/api/index.php/v1/content/articles';
-        $headers = array_merge(['Content-Type' => 'application/json'], $this->getRemoteAuthHeaders());
-
-        $curlHeaders = [];
-        foreach ($headers as $name => $value) {
-            $curlHeaders[] = $name . ': ' . $value;
-        }
-
-        $ch = curl_init();
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_HTTPHEADER, $curlHeaders);
-
-        switch ($action) {
-            case 'checkCategory':
-                $catid = (int) $this->app->input->post->getInt('catid');
-                curl_setopt($ch, CURLOPT_URL, $baseGet . '/categories/' . $catid);
-                curl_setopt($ch, CURLOPT_HTTPGET, true);
-                break;
-
-            case 'checkArticle':
-                $title = $this->app->input->post->getString('title');
-                curl_setopt($ch, CURLOPT_URL, $baseGet . '/articles?filter[search]=' . urlencode($title));
-                curl_setopt($ch, CURLOPT_HTTPGET, true);
-                break;
-
-            case 'postArticle':
-                $body = $this->app->input->post->get('body', '', 'RAW');
-                if (json_decode($body) === null) {
-                    throw new \Exception('Invalid article payload.', 400);
-                }
-                curl_setopt($ch, CURLOPT_URL, $basePost);
-                curl_setopt($ch, CURLOPT_POST, true);
-                curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
-                break;
-
-            case 'patchArticle':
-                $remoteId = (int) $this->app->input->post->getInt('remoteId');
-                $body     = $this->app->input->post->get('body', '', 'RAW');
-                if (json_decode($body) === null) {
-                    throw new \Exception('Invalid article payload.', 400);
-                }
-                curl_setopt($ch, CURLOPT_URL, $basePost . '/' . $remoteId);
-                curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'PATCH');
-                curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
-                break;
-
-            default:
-                throw new \Exception('Invalid proxy action.', 400);
-        }
-
-        $body       = curl_exec($ch);
-        $httpStatus = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $curlError  = curl_error($ch);
-
-        if ($curlError) {
-            throw new \Exception('Proxy request failed: ' . $curlError, 502);
-        }
-
-        $decoded = json_decode($body, true);
-        $result  = [
-            'status' => $httpStatus,
-            'ok'     => $httpStatus >= 200 && $httpStatus < 300,
-            'data'   => $decoded ?? $body,
-        ];
-
-        $event->addResult($result);
-
-        return $result;
-    }
-
-    /**
      * AJAX handler that returns articles as a base64-encoded downloadable file.
      *
      * @return  array{filename: string, content: string}
@@ -497,8 +388,8 @@ final class Export extends CMSPlugin implements SubscriberInterface, DatabaseAwa
             throw new \Exception(Text::sprintf('PLG_CONTENT_EXPORT_BULK_TOO_MANY_IDS', $this->getMaxBulkIds()), 400);
         }
 
-        $db    = $this->getDatabase();
-        $query = $db->createQuery()
+        $db    = Factory::getDbo();
+        $query = $db->getQuery(true)
             ->select($db->quoteName(['id', 'title', 'alias', 'introtext', 'fulltext', 'language', 'metakey', 'metadesc', 'images']))
             ->from($db->quoteName('#__content'))
             ->whereIn($db->quoteName('id'), $ids)
