@@ -12,14 +12,15 @@ namespace Alikonweb\Plugin\Content\Export\Extension;
 
 use Joomla\CMS\Application\CMSApplication;
 use Joomla\CMS\Helper\ContentHelper;
+use Joomla\CMS\Http\HttpFactory;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Plugin\CMSPlugin;
 use Joomla\CMS\Toolbar\Toolbar;
 use Joomla\Database\DatabaseAwareInterface;
 use Joomla\Database\DatabaseAwareTrait;
-use Joomla\Event\DispatcherInterface;
 use Joomla\Event\Event;
 use Joomla\Event\SubscriberInterface;
+use Joomla\Registry\Registry;
 
 // phpcs:disable PSR1.Files.SideEffects
 \defined('_JEXEC') or die;
@@ -386,32 +387,24 @@ final class Export extends CMSPlugin implements SubscriberInterface, DatabaseAwa
             throw new \Exception(Text::_('JERROR_ALERTNOAUTHOR'), 403);
         }
 
-        $action  = $this->app->input->post->getCmd('action');
-        $domain  = rtrim((string) $this->params->get('url', 'http://localhost'), '/');
-        $baseGet = $domain . '/api/index.php/v1/content';
+        $action   = $this->app->input->post->getCmd('action');
+        $domain   = rtrim((string) $this->params->get('url', 'http://localhost'), '/');
+        $baseGet  = $domain . '/api/index.php/v1/content';
         $basePost = $domain . '/api/index.php/v1/content/articles';
-        $headers = array_merge(['Content-Type' => 'application/json'], $this->getRemoteAuthHeaders());
+        $headers  = array_merge(['Content-Type' => 'application/json'], $this->getRemoteAuthHeaders());
 
-        $curlHeaders = [];
-        foreach ($headers as $name => $value) {
-            $curlHeaders[] = $name . ': ' . $value;
-        }
-
-        $ch = curl_init();
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_HTTPHEADER, $curlHeaders);
+        $timeout = max(1, (int) $this->params->get('timeout', 10));
+        $http    = HttpFactory::getHttp(new Registry(['timeout' => $timeout]));
 
         switch ($action) {
             case 'checkCategory':
-                $catid = (int) $this->app->input->post->getInt('catid');
-                curl_setopt($ch, CURLOPT_URL, $baseGet . '/categories/' . $catid);
-                curl_setopt($ch, CURLOPT_HTTPGET, true);
+                $catid    = (int) $this->app->input->post->getInt('catid');
+                $response = $http->get($baseGet . '/categories/' . $catid, $headers);
                 break;
 
             case 'checkArticle':
-                $title = $this->app->input->post->getString('title');
-                curl_setopt($ch, CURLOPT_URL, $baseGet . '/articles?filter[search]=' . urlencode($title));
-                curl_setopt($ch, CURLOPT_HTTPGET, true);
+                $title    = $this->app->input->post->getString('title');
+                $response = $http->get($baseGet . '/articles?filter[search]=' . urlencode($title), $headers);
                 break;
 
             case 'postArticle':
@@ -419,9 +412,7 @@ final class Export extends CMSPlugin implements SubscriberInterface, DatabaseAwa
                 if (json_decode($body) === null) {
                     throw new \Exception('Invalid article payload.', 400);
                 }
-                curl_setopt($ch, CURLOPT_URL, $basePost);
-                curl_setopt($ch, CURLOPT_POST, true);
-                curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
+                $response = $http->post($basePost, $body, $headers);
                 break;
 
             case 'patchArticle':
@@ -430,28 +421,19 @@ final class Export extends CMSPlugin implements SubscriberInterface, DatabaseAwa
                 if (json_decode($body) === null) {
                     throw new \Exception('Invalid article payload.', 400);
                 }
-                curl_setopt($ch, CURLOPT_URL, $basePost . '/' . $remoteId);
-                curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'PATCH');
-                curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
+                $response = $http->patch($basePost . '/' . $remoteId, $body, $headers);
                 break;
 
             default:
                 throw new \Exception('Invalid proxy action.', 400);
         }
 
-        $body       = curl_exec($ch);
-        $httpStatus = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $curlError  = curl_error($ch);
-
-        if ($curlError) {
-            throw new \Exception('Proxy request failed: ' . $curlError, 502);
-        }
-
-        $decoded = json_decode($body, true);
-        $result  = [
+        $httpStatus = $response->code;
+        $decoded    = json_decode($response->body, true);
+        $result     = [
             'status' => $httpStatus,
             'ok'     => $httpStatus >= 200 && $httpStatus < 300,
-            'data'   => $decoded ?? $body,
+            'data'   => $decoded ?? $response->body,
         ];
 
         $event->addResult($result);
