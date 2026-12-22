@@ -229,7 +229,7 @@ final class Export extends CMSPlugin implements SubscriberInterface, DatabaseAwa
 
         // Gate the whole endpoint behind a real ACL check: a valid CSRF
         // token alone is not authorization to read article bodies.
-        if ($user === null || $user->guest || (!$user->authorise('core.edit', 'com_content') && !$user->authorise('core.edit.own', 'com_content'))) {
+        if ($user === null || $user->guest || !$user->authorise('core.admin', 'com_content')) {
             throw new \Exception(Text::_('JERROR_ALERTNOAUTHOR'), 403);
         }
 
@@ -383,7 +383,9 @@ final class Export extends CMSPlugin implements SubscriberInterface, DatabaseAwa
 
         $user = $this->app->getIdentity();
 
-        if ($user === null || $user->guest || (!$user->authorise('core.edit', 'com_content') && !$user->authorise('core.edit.own', 'com_content'))) {
+        // The proxy acts with the server's remote credentials, so it must
+        // require the same permission as the UI that exposes it.
+        if ($user === null || $user->guest || !$user->authorise('core.admin', 'com_content')) {
             throw new \Exception(Text::_('JERROR_ALERTNOAUTHOR'), 403);
         }
 
