@@ -16,7 +16,7 @@ CACHE_DIR="/var/cache/setup-downloads"
 FORCE_DOWNLOAD="${FORCE_DOWNLOAD:-0}"
 
 # Joomla version to download (can be overridden via environment variable)
-JOOMLA_VERSION="${JOOMLA_VERSION:-6.1.0}"  # Default to 6.1.0
+JOOMLA_VERSION="${JOOMLA_VERSION:-6.2.2}"  # Default to 6.2.2
 
 mkdir -p "$CACHE_DIR"
 
