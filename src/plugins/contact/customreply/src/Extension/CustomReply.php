@@ -175,8 +175,8 @@ final class CustomReply extends CMSPlugin implements SubscriberInterface
                 'MESSAGE'  => $data['contact_message'],
             ]);
             $mailer->send();
-        } catch (\Exception $e) {
-            Log::add('Failed to send auto-response email: ' . $e->getMessage(), Log::ERROR, 'plg_contact_customreply');
+        } catch (MailDisabledException | phpMailerException | \Exception $exception) {
+            Log::add('Failed to send auto-response email: ' . $exception->getMessage(), Log::ERROR, 'plg_contact_customreply');
             return false;
         }
 
@@ -245,29 +245,39 @@ final class CustomReply extends CMSPlugin implements SubscriberInterface
             $mailer->setReplyTo($templateData['email'], $templateData['name']);
             $mailer->addTemplateData($templateData);
             $mailer->addUnsafeTags(['name', 'email', 'body']);
-            $sent = $mailer->send();
+            $contactEmailSent = $mailer->send();
+        } catch (MailDisabledException | phpMailerException | \Exception $exception) {
+            try {
+                Log::add(Text::_($exception->getMessage()), Log::WARNING, 'jerror');
+            } catch (\RuntimeException $exception) {
+                $this->app->enqueueMessage(Text::_($exception->getMessage()), 'warning');
+            }
 
-            // If we are supposed to copy the sender, do so.
-            if ($emailCopyToSender && !empty($data['contact_email_copy'])) {
+            return false;
+        }
+
+        // If we are supposed to copy the sender, do so.
+        if ($emailCopyToSender && !empty($data['contact_email_copy'])) {
+            try {
                 $mailer = new MailTemplate('com_contact.mail.copy', $app->getLanguage()->getTag());
                 $mailer->addRecipient($templateData['email']);
                 $mailer->setReplyTo($templateData['email'], $templateData['name']);
                 $mailer->addTemplateData($templateData);
                 $mailer->addUnsafeTags(['name', 'email', 'body']);
-                $sent = $mailer->send();
-            }
-        } catch (MailDisabledException | phpMailerException $exception) {
-            try {
-                Log::add(Text::_($exception->getMessage()), Log::WARNING, 'jerror');
+                $senderCopySent = $mailer->send();
 
-                $sent = false;
-            } catch (\RuntimeException $exception) {
-                $this->app->enqueueMessage(Text::_($exception->getMessage()), 'warning');
-
-                $sent = false;
+                if (!$senderCopySent) {
+                    Log::add('The optional copy to the sender could not be sent.', Log::WARNING, 'jerror');
+                }
+            } catch (MailDisabledException | phpMailerException | \Exception $exception) {
+                try {
+                    Log::add(Text::_($exception->getMessage()), Log::WARNING, 'jerror');
+                } catch (\RuntimeException $exception) {
+                    $this->app->enqueueMessage(Text::_($exception->getMessage()), 'warning');
+                }
             }
         }
 
-        return $sent;
+        return $contactEmailSent;
     }
 }
