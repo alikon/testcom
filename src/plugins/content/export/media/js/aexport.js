@@ -10,6 +10,12 @@
     const toolbar = document.getElementById('toolbar-upload');
     if (!toolbar) return;
 
+    const proxyUrl = (() => {
+      const paths = Joomla.getOptions('system.paths');
+      const base  = paths && paths.base ? paths.base : '/administrator';
+      return base + '/index.php?option=com_ajax&plugin=exportProxy&group=content&format=json';
+    })();
+
     toolbar.addEventListener('click', fetchData);
 
     const downloadToolbar = document.getElementById('toolbar-download');
@@ -109,10 +115,9 @@
       if (e) e.preventDefault();
 
       const options = window.Joomla.getOptions('a-export');
-      const validation = hasValidConfig(options);
 
-      if (!validation.ok) {
-        showMessage(validation.message, 'error');
+      if (!options || !options.get || !options.post) {
+        showMessage(Joomla.Text._('PLG_CONTENT_EXPORT_INVALID_CONFIG_REQUIRED'), 'error');
         return;
       }
 
@@ -259,20 +264,32 @@
     }
 
     async function checkCategory(options) {
-      let myHeaders = new Headers();
-      myHeaders.append('Content-Type', 'application/json');
-      myHeaders.append(options.auth, options.apiKey);
-
-      const url = options.get + '/categories/' + options.catid;
+      const csrfToken = Joomla.getOptions('csrf.token', '');
+      const params = new URLSearchParams();
+      if (csrfToken) params.append(csrfToken, '1');
+      params.append('action', 'checkCategory');
+      params.append('catid', options.catid);
 
       try {
-        const response = await fetch(url, { method: 'GET', headers: myHeaders, redirect: 'follow' });
+        const response = await fetch(proxyUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params
+        });
 
-        if (response.ok) {
+        if (!response.ok) {
+          showMessage(Joomla.Text._('PLG_CONTENT_EXPORT_CATEGORY_CHECK_ERROR') + ': ' + response.status, 'error');
+          return false;
+        }
+
+        const json = await response.json();
+        const payload = Array.isArray(json.data) ? json.data[0] : json.data;
+
+        if (payload && payload.ok) {
           showMessage(Joomla.Text._('PLG_CONTENT_EXPORT_CATEGORY_CHECK'), 'success');
           return true;
         }
-        showMessage(Joomla.Text._('PLG_CONTENT_EXPORT_CATEGORY_CHECK_ERROR') + ': ' + response.status, 'error');
+        showMessage(Joomla.Text._('PLG_CONTENT_EXPORT_CATEGORY_CHECK_ERROR') + ': ' + (payload && payload.status), 'error');
         return false;
       } catch (error) {
         console.error('[export] category check failed:', error);
@@ -290,25 +307,36 @@
         return;
       }
 
-      let myHeaders = new Headers();
-      myHeaders.append('Content-Type', 'application/json');
-      myHeaders.append(options.auth, options.apiKey);
-
-      const url = options.get + '/articles?filter[search]=' + encodeURIComponent(titleToSearch);
+      const csrfToken = Joomla.getOptions('csrf.token', '');
+      const params = new URLSearchParams();
+      if (csrfToken) params.append(csrfToken, '1');
+      params.append('action', 'checkArticle');
+      params.append('title', titleToSearch);
 
       showMessage(t('PLG_CONTENT_EXPORT_ARTICLE_CHECKING', current, total, titleToSearch), 'info');
 
       try {
-        const response = await fetch(url, { method: 'GET', headers: myHeaders, redirect: 'follow' });
+        const response = await fetch(proxyUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params
+        });
 
         if (!response.ok) {
           showMessage(t('PLG_CONTENT_EXPORT_ARTICLE_CHECK_HTTP_ERROR', titleToSearch, response.status), 'error');
           return;
         }
 
-        const resp = await response.json();
+        const json = await response.json();
+        const payload = Array.isArray(json.data) ? json.data[0] : json.data;
 
-        if (!resp.data || resp.data.length === 0) {
+        if (!payload || !payload.ok) {
+          showMessage(t('PLG_CONTENT_EXPORT_ARTICLE_CHECK_HTTP_ERROR', titleToSearch, payload && payload.status), 'error');
+          return;
+        }
+
+        const resp = payload.data;
+        if (!resp || !resp.data || resp.data.length === 0) {
           await postArticle(options, targetArticle, current, total);
         } else {
           const remoteId = resp.data[0].id;
@@ -327,23 +355,30 @@
         return false;
       }
 
-      let myHeaders = new Headers();
-      myHeaders.append('Content-Type', 'application/json');
-      myHeaders.append(options.auth, options.apiKey);
+      const payload = Object.assign({}, targetArticle);
+
+      const csrfToken = Joomla.getOptions('csrf.token', '');
+      const params = new URLSearchParams();
+      if (csrfToken) params.append(csrfToken, '1');
+      params.append('action', 'postArticle');
+      params.append('body', JSON.stringify(payload));
 
       try {
-        const response = await fetch(options.post, {
+        const response = await fetch(proxyUrl, {
           method: 'POST',
-          headers: myHeaders,
-          body: JSON.stringify(targetArticle),
-          redirect: 'follow'
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params
         });
 
-        if (response.ok) {
+        const json = await response.json();
+        const result = Array.isArray(json.data) ? json.data[0] : json.data;
+
+        if (result && result.ok) {
           showMessage(`${Joomla.Text._('PLG_CONTENT_EXPORT_ARTICLE_CREATED')}: "${targetArticle.title}" (${current}/${total})`, 'success');
           return true;
         }
-        showMessage(`${Joomla.Text._('PLG_CONTENT_EXPORT_ARTICLE_NOT_CREATED')} (${response.status})`, 'error');
+        const remoteError = result && result.data && result.data.errors && result.data.errors[0] && result.data.errors[0].title;
+        showMessage(`${Joomla.Text._('PLG_CONTENT_EXPORT_ARTICLE_NOT_CREATED')} (${result && result.status}): ${remoteError || ''}`, 'error');
         return false;
       } catch (error) {
         console.error(`[export] postArticle (${current}/${total}) failed:`, error);
@@ -358,54 +393,35 @@
         return false;
       }
 
-      let myHeaders = new Headers();
-      myHeaders.append('Content-Type', 'application/json');
-      myHeaders.append(options.auth, options.apiKey);
-
-      const url = options.post + '/' + articleid;
+      const csrfToken = Joomla.getOptions('csrf.token', '');
+      const params = new URLSearchParams();
+      if (csrfToken) params.append(csrfToken, '1');
+      params.append('action', 'patchArticle');
+      params.append('remoteId', articleid);
+      params.append('body', JSON.stringify(targetArticle));
 
       try {
-        const response = await fetch(url, {
-          method: 'PATCH',
-          headers: myHeaders,
-          body: JSON.stringify(targetArticle),
-          redirect: 'follow'
+        const response = await fetch(proxyUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params
         });
 
-        if (response.ok) {
+        const json = await response.json();
+        const payload = Array.isArray(json.data) ? json.data[0] : json.data;
+
+        if (payload && payload.ok) {
           showMessage(`${Joomla.Text._('PLG_CONTENT_EXPORT_ARTICLE_EXPORTED')}: "${targetArticle.title}" (${current}/${total})`, 'success');
           return true;
         }
-        showMessage(t('PLG_CONTENT_EXPORT_ARTICLE_UPDATE_HTTP_ERROR', response.status), 'error');
+        const remoteError = payload && payload.data && payload.data.errors && payload.data.errors[0] && payload.data.errors[0].title;
+        showMessage(t('PLG_CONTENT_EXPORT_ARTICLE_UPDATE_HTTP_ERROR', payload && payload.status) + (remoteError ? ': ' + remoteError : ''), 'error');
         return false;
       } catch (error) {
         console.error(`[export] patchArticle (${current}/${total}) failed:`, error);
         showMessage(t('PLG_CONTENT_EXPORT_ARTICLE_UPDATE_NETWORK_ERROR', error.message), 'error');
         throw error;
       }
-    }
-
-    function hasValidConfig(options) {
-      if (!options || typeof options !== 'object') {
-        return { ok: false, message: Joomla.Text._('PLG_CONTENT_EXPORT_INVALID_CONFIG_OBJECT') };
-      }
-      const apiKey  = String(options.apiKey ?? '').trim();
-      const auth    = String(options.auth ?? '').trim();
-      const getUrl  = String(options.get ?? '').trim();
-      const postUrl = String(options.post ?? '').trim();
-
-      if (!apiKey || !auth || !getUrl || !postUrl) {
-        return { ok: false, message: Joomla.Text._('PLG_CONTENT_EXPORT_INVALID_CONFIG_REQUIRED') };
-      }
-      // When using a Bearer token, ensure there is a non-empty token segment
-      const lowerApiKey = String(apiKey).trim().toLowerCase();
-      if (lowerApiKey.startsWith('bearer')) {
-        const token = String(apiKey).slice(6).trim(); // strip 'Bearer' prefix
-        if (!token) {
-          return { ok: false, message: Joomla.Text._('PLG_CONTENT_EXPORT_INVALID_CONFIG_REQUIRED') };
-        }
-      }
-      return { ok: true, apiKey, auth, getUrl, postUrl };
     }
 
     function showMessage(message, type = 'info') {

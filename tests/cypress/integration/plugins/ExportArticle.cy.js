@@ -21,24 +21,22 @@ describe('Test in backend that the content Export plugin', () => {
   };
 
   const stubRemoteApi = () => {
-    // checkCategory(): any 2xx response is treated as "category is valid".
-    cy.intercept('GET', `${remoteDomain}/api/index.php/v1/content/categories/*`, {
-      statusCode: 200,
-      body: {},
-    }).as('remoteCategoryCheck');
+    // checkCategory(): proxy returns ok:true with 200 status.
+    cy.intercept('POST', '**/index.php?option=com_ajax&plugin=exportProxy&group=content&format=json', (req) => {
+      const body = new URLSearchParams(req.body);
+      const action = body.get('action');
 
-    // checkArticle(): pretend the article never existed remotely, so the
-    // client always goes through postArticle() (creation).
-    cy.intercept('GET', `${remoteDomain}/api/index.php/v1/content/articles*`, {
-      statusCode: 200,
-      body: { data: [] },
-    }).as('remoteArticleSearch');
-
-    // postArticle(): pretend creation succeeded.
-    cy.intercept('POST', `${remoteDomain}/api/index.php/v1/content/articles`, {
-      statusCode: 200,
-      body: { data: { id: 999 } },
-    }).as('remoteArticleCreate');
+      if (action === 'checkCategory') {
+        req.reply({ success: true, data: [{ status: 200, ok: true, data: {} }] });
+      } else if (action === 'checkArticle') {
+        // Pretend the article never existed remotely → postArticle() (creation).
+        req.reply({ success: true, data: [{ status: 200, ok: true, data: { data: [] } }] });
+      } else if (action === 'postArticle') {
+        req.reply({ success: true, data: [{ status: 200, ok: true, data: { data: { id: 999 } } }] });
+      } else {
+        req.reply({ success: false, data: null });
+      }
+    }).as('remoteProxy');
   };
 
   const getCsrfToken = () => cy.window().its('Joomla').invoke('getOptions', 'csrf.token');
@@ -121,8 +119,8 @@ describe('Test in backend that the content Export plugin', () => {
         });
 
         // Two remote creations should follow, one per exported article.
-        cy.wait('@remoteArticleCreate');
-        cy.wait('@remoteArticleCreate');
+        cy.wait('@remoteProxy');
+        cy.wait('@remoteProxy');
 
         cy.get('#msg').should('contain.text', 'Bulk export complete');
       });
@@ -165,22 +163,24 @@ describe('Test in backend that the content Export plugin', () => {
   // Variant of stubRemoteApi() that simulates an existing remote article so the
   // client goes through the update (PATCH) flow instead of creation (POST).
   const stubRemoteApiWithExistingArticle = (articleId = 123) => {
-    cy.intercept('GET', `${remoteDomain}/api/index.php/v1/content/categories/*`, {
-      statusCode: 200,
-      body: {},
-    }).as('remoteCategoryCheck');
+    cy.intercept('POST', '**/index.php?option=com_ajax&plugin=exportProxy&group=content&format=json', (req) => {
+      const body = new URLSearchParams(req.body);
+      const action = body.get('action');
 
-    cy.intercept('GET', `${remoteDomain}/api/index.php/v1/content/articles*`, {
-      statusCode: 200,
-      body: {
-        data: [{ id: articleId, attributes: { title: 'Existing remote article' } }],
-      },
-    }).as('remoteArticleSearch');
-
-    cy.intercept('PATCH', `${remoteDomain}/api/index.php/v1/content/articles/${articleId}`, {
-      statusCode: 200,
-      body: { data: { id: articleId } },
-    }).as('remoteArticleUpdate');
+      if (action === 'checkCategory') {
+        req.reply({ success: true, data: [{ status: 200, ok: true, data: {} }] });
+      } else if (action === 'checkArticle') {
+        // Pretend article exists remotely → patchArticle() (update).
+        req.reply({
+          success: true,
+          data: [{ status: 200, ok: true, data: { data: [{ id: articleId, attributes: { title: 'Existing remote article' } }] } }],
+        });
+      } else if (action === 'patchArticle') {
+        req.reply({ success: true, data: [{ status: 200, ok: true, data: { data: { id: articleId } } }] });
+      } else {
+        req.reply({ success: false, data: null });
+      }
+    }).as('remoteProxy');
   };
 
   it('exports an article by updating an existing remote article via PATCH', () => {
@@ -204,15 +204,18 @@ describe('Test in backend that the content Export plugin', () => {
         expect(interception.response.body.success).to.eq(true);
       });
 
-      cy.wait('@remoteArticleSearch');
-
-      cy.wait('@remoteArticleUpdate').then((interception) => {
-        expect(interception.request.method).to.eq('PATCH');
-        expect(interception.request.url).to.include(`/content/articles/${remoteArticleId}`);
-        const body = typeof interception.request.body === 'string'
-          ? JSON.parse(interception.request.body)
-          : interception.request.body;
-        expect(body).to.have.property('title', 'Test export article patch');
+      // Three proxy calls fire: checkCategory, checkArticle, patchArticle.
+      // Collect all three and assert the patchArticle one.
+      cy.wait(['@remoteProxy', '@remoteProxy', '@remoteProxy']).then((interceptions) => {
+        const patch = interceptions.find((i) => {
+          const b = new URLSearchParams(i.request.body);
+          return b.get('action') === 'patchArticle';
+        });
+        expect(patch, 'patchArticle proxy call').to.exist;
+        const body = new URLSearchParams(patch.request.body);
+        expect(body.get('remoteId')).to.eq(String(remoteArticleId));
+        const articleBody = JSON.parse(body.get('body'));
+        expect(articleBody).to.have.property('title', 'Test export article patch');
       });
 
       cy.get('#msg').should('contain.text', 'Bulk export complete');
